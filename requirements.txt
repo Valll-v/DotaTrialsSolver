@@ -1,0 +1,10 @@
+# Устанавливать только в .dotavenv (Python 3.14):
+#   .\.dotavenv\Scripts\python.exe -m pip install -r requirements.txt
+# Версии зафиксированы по проверенному составу стенда, см. CLAUDE.md.
+
+numpy==2.5.2
+opencv-python==5.0.0.93   # колесо cp37-abi3-win_amd64, на 3.14 ставится
+dxcam==0.3.0              # Desktop Duplication, колёса cp310-cp314
+mss==10.2.0               # резервный грабер
+pynput==1.8.2             # глобальный слушатель F12 (kill switch)
+pytest==9.1.1
