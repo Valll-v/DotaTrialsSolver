@@ -11,12 +11,14 @@ import os
 import pytest
 
 from solver.config import (
+    DOTA_WINDOW,
     PROJECT_ROOT,
     LatencyModel,
     Profile,
     ProfileError,
     Rect,
     RelRect,
+    WindowSpec,
     _display_path,
 )
 
@@ -146,7 +148,80 @@ class TestProfileRoundtrip:
         path = profile.save(tmp_path / "p.json")
         content = path.read_text(encoding="utf-8")
         assert "C:\\" not in content and "/Users/" not in content
-        assert set(json.loads(content)) <= {"name", "client_size", "roi_rel", "latency"}
+        assert set(json.loads(content)) <= {"name", "client_size", "roi_rel", "window", "latency"}
+
+
+class TestWindowSpec:
+    """Цель настраиваемая: стенд универсален, привязка живёт в профиле."""
+
+    def test_needs_at_least_one_criterion(self):
+        with pytest.raises(ValueError, match="хотя бы один признак"):
+            WindowSpec()
+
+    def test_process_and_substring_are_case_insensitive(self):
+        spec = WindowSpec(process="Dota2.EXE", title_contains="Trials")
+        assert spec.process == "dota2.exe"
+        assert spec.title_contains == "trials"
+
+    def test_exact_title_keeps_case(self):
+        """Заголовок сравнивается точно — регистр значим."""
+        assert WindowSpec(title="Dota 2").title == "Dota 2"
+
+    def test_default_target_is_identified_by_process(self):
+        """Именно процессом, а не заголовком: заголовок ловит чужие окна."""
+        assert DOTA_WINDOW.process == "dota2.exe"
+        assert DOTA_WINDOW.title is None and DOTA_WINDOW.title_contains is None
+
+    def test_roundtrip_through_profile(self, tmp_path):
+        profile = Profile(
+            name="browser-game",
+            client_size=(1920, 1080),
+            roi=RelRect(0.1, 0.1, 0.9, 0.9),
+            window=WindowSpec(process="chrome.exe", title_contains="моя игра"),
+        )
+        loaded = Profile.load(profile.save(tmp_path / "p.json"))
+        assert loaded.window == profile.window
+
+    def test_profile_without_window_targets_dota(self, tmp_path):
+        """Профили, написанные до появления поля, читаться не перестают."""
+        path = tmp_path / "p.json"
+        path.write_text(
+            json.dumps({"name": "p", "client_size": [1920, 1080], "roi_rel": [0.1, 0.1, 0.9, 0.9]}),
+            encoding="utf-8",
+        )
+        assert Profile.load(path).window == DOTA_WINDOW
+
+    def test_unknown_field_is_named(self, tmp_path):
+        path = tmp_path / "p.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "name": "p",
+                    "client_size": [1920, 1080],
+                    "roi_rel": [0.1, 0.1, 0.9, 0.9],
+                    "window": {"process": "x.exe", "windwo_class": "SDL_app"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ProfileError, match="windwo_class"):
+            Profile.load(path)
+
+    def test_empty_window_object_is_rejected(self, tmp_path):
+        path = tmp_path / "p.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "name": "p",
+                    "client_size": [1920, 1080],
+                    "roi_rel": [0.1, 0.1, 0.9, 0.9],
+                    "window": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ProfileError, match="хотя бы один признак"):
+            Profile.load(path)
 
 
 class TestProfileErrors:

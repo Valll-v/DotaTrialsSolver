@@ -146,6 +146,69 @@ class RelRect:
 
 
 @dataclass(frozen=True, slots=True)
+class WindowSpec:
+    """Как опознать целевое окно.
+
+    Захват, запись, планировщик и тайминг ни к какой конкретной игре не
+    привязаны — вся привязка живёт здесь, в данных профиля.
+
+    Признаки складываются по И. Опознание по процессу надёжнее всего:
+    совпадение по заголовку ловит чужое окно, у которого проект или вкладка
+    называются похоже. Заголовок нужен там, где процесс неразличим —
+    например, игра в браузере.
+    """
+
+    process: str | None = None
+    title: str | None = None
+    title_contains: str | None = None
+
+    def __post_init__(self) -> None:
+        if not (self.process or self.title or self.title_contains):
+            raise ValueError("нужен хотя бы один признак: process, title или title_contains")
+        if self.process:
+            object.__setattr__(self, "process", self.process.lower())
+        if self.title_contains:
+            object.__setattr__(self, "title_contains", self.title_contains.lower())
+
+    def describe(self) -> str:
+        parts = []
+        if self.process:
+            parts.append(f"процесс {self.process}")
+        if self.title:
+            parts.append(f"заголовок '{self.title}'")
+        if self.title_contains:
+            parts.append(f"заголовок содержит '{self.title_contains}'")
+        return ", ".join(parts)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in (
+            ("process", self.process),
+            ("title", self.title),
+            ("title_contains", self.title_contains),
+        ) if v is not None}
+
+    @classmethod
+    def from_dict(cls, data: Any, source: str) -> WindowSpec:
+        if not isinstance(data, dict):
+            raise ProfileError(f"{source}: поле 'window' должно быть объектом")
+        unknown = set(data) - {"process", "title", "title_contains"}
+        if unknown:
+            raise ProfileError(f"{source}/window: неизвестные поля: {', '.join(sorted(unknown))}")
+        for key, value in data.items():
+            if not isinstance(value, str):
+                raise ProfileError(f"{source}/window: поле '{key}' должно быть строкой")
+        try:
+            return cls(**data)
+        except ValueError as exc:
+            raise ProfileError(f"{source}/window: {exc}") from exc
+
+
+# Цель по умолчанию. Опознаём по процессу, а не по заголовку: заголовок
+# Valve может изменить, и он же совпадает с посторонними окнами.
+DOTA_WINDOW = WindowSpec(process="dota2.exe")
+
+
+@dataclass(frozen=True, slots=True)
 class LatencyModel:
     """Сквозная задержка стенда, измеренная calibrate-latency.
 
@@ -196,6 +259,7 @@ class Profile:
     name: str
     client_size: tuple[int, int]
     roi: RelRect
+    window: WindowSpec = DOTA_WINDOW
     latency: LatencyModel | None = None
 
     def resolve_roi(self, client: Rect) -> Rect:
@@ -221,6 +285,7 @@ class Profile:
             "name": self.name,
             "client_size": list(self.client_size),
             "roi_rel": self.roi.as_list(),
+            "window": self.window.to_dict(),
         }
         if self.latency is not None:
             data["latency"] = self.latency.to_dict()
@@ -244,6 +309,12 @@ class Profile:
         except ValueError as exc:
             raise ProfileError(f"{source}: поле 'roi_rel' некорректно: {exc}") from exc
 
+        # Профиль без секции window нацелен на Dota — так было до того, как
+        # цель стала настраиваемой, и старые профили должны читаться.
+        window = DOTA_WINDOW
+        if (raw_window := data.get("window")) is not None:
+            window = WindowSpec.from_dict(raw_window, source)
+
         latency: LatencyModel | None = None
         if (raw := data.get("latency")) is not None:
             if not isinstance(raw, dict):
@@ -259,6 +330,7 @@ class Profile:
             name=name,
             client_size=(client_size[0], client_size[1]),
             roi=roi,
+            window=window,
             latency=latency,
         )
 
