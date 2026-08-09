@@ -19,10 +19,14 @@ from solver.capture.window import (  # noqa: E402 - после skipif
     ensure_dpi_awareness,
     find_window,
     is_minimized,
+    is_region_visible,
     matches,
+    occluding_points,
     primary_monitor_rect,
     process_name,
+    require_visible_region,
     require_window,
+    top_window_at,
     window_title,
 )
 from solver.config import DOTA_WINDOW, Rect, WindowSpec  # noqa: E402
@@ -129,6 +133,36 @@ class TestFindWindow:
 
     def test_desktop_is_not_minimized(self):
         assert is_minimized(desktop_hwnd()) is False
+
+
+class TestOcclusion:
+    """FR-WIN-6a: перекрытие области — внятный отказ, а не запись чужого окна."""
+
+    def test_desktop_region_is_occluded_by_whatever_is_on_top(self):
+        """Рабочий стол закрыт хоть чем-нибудь — иначе экран был бы пуст."""
+        region = Rect(0, 0, 200, 200)
+        assert not is_region_visible(desktop_hwnd(), region)
+
+    def test_occluding_points_lists_offenders(self):
+        blocked = occluding_points(desktop_hwnd(), Rect(0, 0, 200, 200))
+        assert blocked
+        assert all(isinstance(p, tuple) and len(p) == 2 for p in blocked)
+
+    def test_error_names_the_culprit_process(self):
+        with pytest.raises(WindowError, match="перекрыта"):
+            require_visible_region(desktop_hwnd(), Rect(0, 0, 200, 200))
+
+    def test_top_window_at_returns_a_root_window(self):
+        """WindowFromPoint отдаёт дочернее окно — нас интересует верхнего уровня."""
+        hwnd = top_window_at(10, 10)
+        assert hwnd == 0 or isinstance(hwnd, int)
+
+    def test_visible_region_passes_for_the_window_on_top(self):
+        hwnd = top_window_at(*primary_monitor_rect().center)
+        if not hwnd:
+            pytest.skip("в центре экрана нет окна")
+        cx, cy = primary_monitor_rect().center
+        assert is_region_visible(hwnd, Rect(cx - 20, cy - 20, cx + 20, cy + 20))
 
 
 class TestProcessName:

@@ -42,6 +42,8 @@ _SM_CYSCREEN = 1
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _MAX_PATH_LONG = 32768
 
+_GA_ROOT = 2
+
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetDesktopWindow.restype = wintypes.HWND
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -60,6 +62,10 @@ user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.GetSystemMetrics.restype = ctypes.c_int
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
 
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -248,6 +254,52 @@ def is_foreground(hwnd: int) -> bool:
 
 def is_minimized(hwnd: int) -> bool:
     return bool(user32.IsIconic(hwnd))
+
+
+def top_window_at(x: int, y: int) -> int:
+    """Верхнее окно верхнего уровня в точке экрана. 0, если его нет."""
+    handle = user32.WindowFromPoint(wintypes.POINT(x, y))
+    if not handle:
+        return 0
+    root = user32.GetAncestor(handle, _GA_ROOT)
+    return int(root or handle)
+
+
+def occluding_points(hwnd: int, region: Rect) -> list[tuple[int, int]]:
+    """Точки области, где сверху оказалось чужое окно.
+
+    Захватывается область экрана, а не содержимое окна (FR-WIN-6), поэтому
+    перекрытие означает, что в кадр попадёт посторонняя картинка — молча,
+    без единой ошибки. Проверять через фокус недостаточно: в оконном режиме
+    окно может быть не в фокусе и при этом прекрасно видно, а может быть
+    формально видимым и наглухо закрытым браузером.
+
+    Проверяются углы (с отступом внутрь) и центр: этого хватает, чтобы
+    поймать типовое перекрытие, и это стоит микросекунды.
+    """
+    left, top = region.left + 1, region.top + 1
+    right, bottom = region.right - 2, region.bottom - 2
+    cx, cy = region.center
+    probes = [(left, top), (right, top), (left, bottom), (right, bottom), (cx, cy)]
+    return [(x, y) for x, y in probes if top_window_at(x, y) != hwnd]
+
+
+def is_region_visible(hwnd: int, region: Rect) -> bool:
+    """Видна ли область целиком (в пределах контрольных точек)."""
+    return not occluding_points(hwnd, region)
+
+
+def require_visible_region(hwnd: int, region: Rect) -> None:
+    """Отказать, если область перекрыта, вместо записи чужого окна."""
+    blocked = occluding_points(hwnd, region)
+    if not blocked:
+        return
+    culprit = top_window_at(*blocked[0])
+    raise WindowError(
+        f"область {region.region} перекрыта другим окном "
+        f"(процесс {process_name(culprit) or 'неизвестен'}): в кадр попадёт оно, а не цель. "
+        f"Уберите перекрывающее окно или выведите целевое на передний план."
+    )
 
 
 def primary_monitor_rect() -> Rect:
