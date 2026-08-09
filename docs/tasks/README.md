@@ -11,7 +11,7 @@
 | [T-01](T-01-profiles.md) | Скелет проекта и профили | M1 | **готово** | FR-CFG-1…5 |
 | [T-02](T-02-window-and-dpi.md) | Целевое окно и DPI | M1 | **готово** | FR-WIN-1…6 |
 | [T-03](T-03-grabbers.md) | Граберы | M1 | **готово** | FR-CAP-1…8 |
-| [T-04](T-04-recorder.md) | Рекордер | M1 | не начато | FR-REC-1…7 |
+| [T-04](T-04-recorder.md) | Рекордер | M1 | **готово** | FR-REC-1…7 |
 | [T-05](T-05-replay-grabber.md) | Реплей-грабер | M2 | не начато | FR-RPL-1…5 |
 | [T-06](T-06-roi-calibration.md) | Калибровка ROI | M2 | не начато | FR-ROI-1…4 |
 | [T-07](T-07-detector-interface.md) | Интерфейс детектора и debug-вид | M2 | не начато | FR-VIS-1,2,6 · FR-OBS-1,2 |
