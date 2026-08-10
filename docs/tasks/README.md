@@ -18,7 +18,7 @@
 | [T-08](T-08-sendinput.md) | SendInput | M3 | **готово** | FR-INP-1…7 |
 | [T-09](T-09-kill-switch.md) | Kill switch | M3 | **готово** | FR-SAF-1…5 |
 | [T-10](T-10-scheduler.md) | Планировщик | M3 | **готово** | FR-SCH-1…7 |
-| [T-11](T-11-latency-calibration.md) | Калибровка латентности | M3 | не начато | FR-LAT-1…6 |
+| [T-11](T-11-latency-calibration.md) | Калибровка латентности | M3 | **готово** | FR-LAT-1…6 |
 | [T-12](T-12-solver-interface.md) | Интерфейс солвера и заглушка | M4 | не начато | FR-SLV-1,7 |
 | [T-13](T-13-cli.md) | CLI и сводка прогона | M4 | не начато | FR-CLI-1…5 · FR-OBS-3,4 |
 | [T-14](T-14-test-harness.md) | Тестовая обвязка | M4 | не начато | FR-TST-1…5 |
