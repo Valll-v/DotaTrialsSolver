@@ -145,11 +145,20 @@ class BaseGrabber(abc.ABC):
                 return None
             self._filter.accept(image)
 
-        frame = Frame(image=image, t=t, index=self._index)
+        frame = Frame(image=image, t=t, index=self._index_for())
         # Номер растёт только на реальных кадрах: сплошная нумерация — то,
         # по чему в записи видно пропуски (FR-REC-7).
         self._index += 1
         return frame
+
+    def _index_for(self) -> int:
+        """Номер очередного кадра.
+
+        Живой захват нумерует подряд. Реплей переопределяет: он обязан
+        отдавать записанные номера, иначе пропуски, ради видимости которых
+        нумерация и ведётся, на реплее затрутся (FR-RPL-3).
+        """
+        return self._index
 
     def _idle(self) -> None:
         """Уступить управление, когда отдавать нечего.
