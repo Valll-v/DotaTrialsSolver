@@ -209,6 +209,45 @@ DOTA_WINDOW = WindowSpec(process="dota2.exe")
 
 
 @dataclass(frozen=True, slots=True)
+class DialSpec:
+    """Геометрия циферблата в долях размера ROI.
+
+    Хранится в профиле, а не вычисляется на каждом запуске: оценка по
+    движению зависит от того, что успело произойти за секунды наблюдения, и
+    из трёх живых калибровок верной выходила одна. Считаем один раз по
+    записи, проверяем глазами и переиспользуем.
+    """
+
+    center_x: float
+    center_y: float
+    inner: float
+    outer: float
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.inner < self.outer <= 1.0:
+            raise ValueError(f"кольцо {self.inner}..{self.outer} вне диапазона 0..1")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "center_x": self.center_x,
+            "center_y": self.center_y,
+            "inner": self.inner,
+            "outer": self.outer,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any, source: str) -> DialSpec:
+        if not isinstance(data, dict):
+            raise ProfileError(f"{source}: поле 'dial' должно быть объектом")
+        try:
+            return cls(**{key: float(data[key]) for key in ("center_x", "center_y", "inner", "outer")})
+        except KeyError as exc:
+            raise ProfileError(f"{source}/dial: отсутствует поле {exc}") from exc
+        except ValueError as exc:
+            raise ProfileError(f"{source}/dial: {exc}") from exc
+
+
+@dataclass(frozen=True, slots=True)
 class LatencyModel:
     """Сквозная задержка стенда, измеренная calibrate-latency.
 
@@ -260,6 +299,7 @@ class Profile:
     client_size: tuple[int, int]
     roi: RelRect
     window: WindowSpec = DOTA_WINDOW
+    dial: DialSpec | None = None
     latency: LatencyModel | None = None
 
     def resolve_roi(self, client: Rect) -> Rect:
@@ -287,6 +327,8 @@ class Profile:
             "roi_rel": self.roi.as_list(),
             "window": self.window.to_dict(),
         }
+        if self.dial is not None:
+            data["dial"] = self.dial.to_dict()
         if self.latency is not None:
             data["latency"] = self.latency.to_dict()
         return data
@@ -315,6 +357,8 @@ class Profile:
         if (raw_window := data.get("window")) is not None:
             window = WindowSpec.from_dict(raw_window, source)
 
+        dial = DialSpec.from_dict(data["dial"], source) if data.get("dial") else None
+
         latency: LatencyModel | None = None
         if (raw := data.get("latency")) is not None:
             if not isinstance(raw, dict):
@@ -331,6 +375,7 @@ class Profile:
             client_size=(client_size[0], client_size[1]),
             roi=roi,
             window=window,
+            dial=dial,
             latency=latency,
         )
 

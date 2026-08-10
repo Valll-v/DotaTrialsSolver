@@ -20,6 +20,7 @@ import numpy as np
 
 from solver.capture.mss_grabber import MssGrabber
 from solver.capture.window import (
+    WindowError,
     client_rect_on_screen,
     ensure_dpi_awareness,
     find_window,
@@ -109,14 +110,20 @@ def reference_rect(window: WindowSpec = DOTA_WINDOW) -> tuple[Rect, bool]:
     """
     ensure_dpi_awareness()
     hwnd = find_window(window)
-    if hwnd is None:
-        log.warning(
-            "окно не найдено (%s): координаты будут считаться от монитора и "
-            "перестанут быть верными, если окно сменит размер",
-            window.describe(),
-        )
-        return primary_monitor_rect(), False
-    return client_rect_on_screen(hwnd), True
+    if hwnd is not None:
+        try:
+            return client_rect_on_screen(hwnd), True
+        except WindowError as exc:
+            # Свёрнутое окно клиентской области не имеет. Это не повод падать:
+            # откатываемся к монитору, как и при отсутствии окна.
+            log.warning("окно найдено, но непригодно (%s)", exc)
+
+    log.warning(
+        "окно не найдено или свёрнуто (%s): координаты будут считаться от "
+        "монитора и перестанут быть верными, если окно сменит размер",
+        window.describe(),
+    )
+    return primary_monitor_rect(), False
 
 
 def calibrate_roi(

@@ -16,6 +16,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import time
+from contextlib import contextmanager
 from ctypes import wintypes
 from typing import Callable
 
@@ -189,6 +190,46 @@ class InputSender:
             down=[_mouse_input(down)],
             up=[_mouse_input(up)],
         )
+
+    def press_button(self, button: str = "right") -> bool:
+        """Зажать кнопку и не отпускать.
+
+        Нужно для «ускорения» в миниигре: правая кнопка удерживается всю
+        партию. Парный release_button обязателен — зажатая кнопка,
+        оставленная после аварийной остановки, продолжит действовать в игре.
+        """
+        return self._hold(button, down=True)
+
+    def release_button(self, button: str = "right") -> bool:
+        return self._hold(button, down=False)
+
+    @contextmanager
+    def held(self, button: str = "right"):
+        """Удержание на время блока, с гарантированным отпусканием."""
+        self.press_button(button)
+        try:
+            yield
+        finally:
+            self.release_button(button)
+
+    def _hold(self, button: str, *, down: bool) -> bool:
+        if button not in BUTTONS:
+            raise InputError(f"неизвестная кнопка: {button!r}; доступны {', '.join(BUTTONS)}")
+        flags = BUTTONS[button]
+        kind = "hold" if down else "release"
+        reason = self.blocked_reason() if self.blocked_reason is not None else None
+        # Отпускание проходит всегда: иначе аварийная остановка оставила бы
+        # кнопку зажатой — ровно того, чего она должна не допускать.
+        if reason is not None and down:
+            self.blocked += 1
+            self._emit(f"{kind}_blocked", time.perf_counter(), button=button, reason=reason)
+            return False
+        if self.dry_run:
+            self._emit(f"{kind}_dry", time.perf_counter(), button=button)
+            return True
+        self._send([_mouse_input(flags[0 if down else 1])])
+        self._emit(kind, time.perf_counter(), button=button)
+        return True
 
     def key(self, name: str) -> float | None:
         """Нажатие клавиши скан-кодом (FR-INP-2)."""

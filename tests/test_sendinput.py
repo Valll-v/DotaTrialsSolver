@@ -141,6 +141,38 @@ class TestClick:
         assert isinstance(sender.click(), float)
 
 
+class TestHold:
+    """Удержание ПКМ — «ускорение» в миниигре, держится всю партию."""
+
+    def test_press_and_release_send_separate_events(self):
+        sender = FakeSender()
+        sender.press_button("right")
+        sender.release_button("right")
+        down, up = sender.flat()
+        assert down.mi.dwFlags == MOUSEEVENTF_RIGHTDOWN
+        assert up.mi.dwFlags == MOUSEEVENTF_RIGHTUP
+
+    def test_context_manager_releases_on_exception(self):
+        sender = FakeSender()
+        with pytest.raises(RuntimeError):
+            with sender.held("right"):
+                raise RuntimeError("падение посреди партии")
+        assert sender.flat()[-1].mi.dwFlags == MOUSEEVENTF_RIGHTUP
+
+    def test_release_passes_even_when_blocked(self):
+        """Иначе аварийная остановка оставила бы кнопку зажатой — ровно то,
+        чего она должна не допускать.
+        """
+        sender = FakeSender(blocked_reason=lambda: "аварийная остановка")
+        assert sender.press_button("right") is False
+        assert sender.release_button("right") is True
+        assert sender.flat()[-1].mi.dwFlags == MOUSEEVENTF_RIGHTUP
+
+    def test_unknown_button_is_named(self):
+        with pytest.raises(InputError, match="неизвестная кнопка"):
+            FakeSender().press_button("средняя")
+
+
 class TestDryRun:
     def test_is_the_default(self):
         """FR-INP-6: боевой режим — только явным флагом.

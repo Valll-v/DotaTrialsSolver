@@ -38,7 +38,10 @@ GEOMETRY = DialGeometry(center=CENTER, radius=float(OUTER), inner=INNER - 5, out
 # синего сектора нечем отличить в принципе, и модель была бы неверной.
 HSV_COLOURS = {GOLD: (25, 200, 185), BLUE: (110, 200, 185)}
 NEEDLE_BODY = (110, 190, 235)
-NEEDLE_CORE = (110, 130, 255)
+# Кончик стрелки почти чистый белый: замерено S=0..7 при V=255 на внешних
+# радиусах. Именно по этому признаку она и отличается от секторов, которые
+# всегда насыщены.
+NEEDLE_TIP = (110, 5, 255)
 
 
 def from_hsv(hsv: tuple[int, int, int]) -> tuple[int, int, int]:
@@ -78,11 +81,10 @@ def make_dial(
         start = (int(CENTER[0] + np.cos(radians) * INNER), int(CENTER[1] + np.sin(radians) * INNER))
         end = (int(CENTER[0] + np.cos(radians) * OUTER), int(CENTER[1] + np.sin(radians) * OUTER))
         cv2.line(image, start, end, from_hsv(NEEDLE_BODY), needle_width)
-        # Ядро светится до V=255, оставаясь синим (замеренная насыщенность
-        # ~130). Чисто белое ядро было бы нереалистично: оно выпадает из
-        # синей маски и превращает стрелку поверх синего сектора в провал
-        # вместо гребня.
-        cv2.line(image, start, end, from_hsv(NEEDLE_CORE), 1)
+        # Внешняя половина — белый кончик, по которому стрелка и опознаётся.
+        tip_start = (int(CENTER[0] + np.cos(radians) * (INNER + (OUTER - INNER) * 0.55)),
+                     int(CENTER[1] + np.sin(radians) * (INNER + (OUTER - INNER) * 0.55)))
+        cv2.line(image, tip_start, end, from_hsv(NEEDLE_TIP), max(needle_width - 1, 2))
     return image
 
 
@@ -185,6 +187,36 @@ class TestSectors:
         assert not observation.sectors
         assert detector.rejected_wide == 1
 
+    def test_dim_narrow_sector_is_still_found(self):
+        """Сектор тускнеет по мере сужения: V падает с ~190 до ~140,
+        S с ~110 до ~81. При прежних порогах (S>120) доживающие цели
+        отсекались не по ширине, а по цвету — игрок их видел и попадал,
+        детектор не видел вовсе.
+        """
+        faded = {GOLD: (25, 90, 140), BLUE: (110, 90, 140)}
+        image = np.full((SIZE, SIZE, 3), 30, np.uint8)
+        steps = np.linspace(200 - 5, 200 + 5, 40)
+        radians = np.deg2rad(steps)
+        outer_arc = np.stack([CENTER[0] + np.cos(radians) * OUTER,
+                              CENTER[1] + np.sin(radians) * OUTER], axis=1)
+        inner_arc = np.stack([CENTER[0] + np.cos(radians[::-1]) * INNER,
+                              CENTER[1] + np.sin(radians[::-1]) * INNER], axis=1)
+        cv2.fillPoly(image, [np.concatenate([outer_arc, inner_arc]).astype(np.int32)],
+                     from_hsv(faded[GOLD]))
+        radians = np.deg2rad(20.0)
+        start = (int(CENTER[0] + np.cos(radians) * INNER), int(CENTER[1] + np.sin(radians) * INNER))
+        end = (int(CENTER[0] + np.cos(radians) * OUTER), int(CENTER[1] + np.sin(radians) * OUTER))
+        mid = (int(CENTER[0] + np.cos(radians) * (INNER + (OUTER - INNER) * 0.55)),
+               int(CENTER[1] + np.sin(radians) * (INNER + (OUTER - INNER) * 0.55)))
+        cv2.line(image, start, end, from_hsv(NEEDLE_BODY), 4)
+        cv2.line(image, mid, end, from_hsv(NEEDLE_TIP), 3)
+
+        observation = LockpickDetector(GEOMETRY, min_sector_deg=3.0).detect(frame(image))
+        assert observation is not None
+        golds = [s for s in observation.sectors if s.kind == GOLD]
+        assert golds, "потускневший узкий сектор не найден"
+        assert angle_error(golds[0].angle, 200.0) < 6.0
+
     def test_narrow_speck_is_not_a_sector(self):
         observation = detect(make_dial(needle=10.0, sectors=((200.0, 3.0, GOLD),)))
         assert observation is not None
@@ -245,8 +277,12 @@ class TestGeometry:
         geometry = estimate_geometry(images, threshold=15.0)
         assert abs(geometry.center[0] - CENTER[0]) < 6
         assert abs(geometry.center[1] - CENTER[1]) < 6
-        assert geometry.inner < INNER + 15
-        assert geometry.outer > OUTER - 15
+        # Границы кольца оцениваются грубо — важно не совпадение с задумкой,
+        # а то, что с этой геометрией детектор работает.
+        detector = LockpickDetector(geometry, min_sector_deg=3.0)
+        observation = detector.detect(frame(make_dial(needle=40.0, sectors=())))
+        assert observation is not None
+        assert angle_error(observation.needle, 40.0) < 5.0
 
     def test_too_few_frames_is_refused(self):
         with pytest.raises(ValueError, match="хотя бы 8"):
@@ -256,6 +292,21 @@ class TestGeometry:
         """Без движения кольцо не найти — лучше сказать прямо."""
         with pytest.raises(ValueError, match="движения"):
             estimate_geometry([make_dial(needle=30.0)] * 12)
+
+    def test_flicker_near_the_centre_is_not_a_ring(self):
+        """Регрессия: на малых радиусах десяток точек покрывает половину
+        угловых секторов, и центральный таймер выдавался за кольцо — на
+        живом прогоне вышло 0..37 вместо 60..165, и распознавание упало
+        до 1.2%.
+        """
+        images = []
+        for i in range(12):
+            image = np.full((SIZE, SIZE, 3), 30, np.uint8)
+            # Мерцающий блок в центре, как меняющиеся цифры таймера.
+            cv2.putText(image, str(i), (140, 155), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (240, 240, 240), 3)
+            images.append(image)
+        with pytest.raises(ValueError, match="кольцо|движения"):
+            estimate_geometry(images, threshold=15.0)
 
 
 class TestAnnotate:

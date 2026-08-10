@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 from solver.capture.base import Frame
+from solver.config import DialSpec
 from solver.vision.base import BaseDetector, Observation
 
 log = logging.getLogger(__name__)
@@ -33,9 +34,31 @@ GOLD = "gold"
 BLUE = "blue"
 
 # Цветовые диапазоны HSV, снятые с записи.
-HUE = {GOLD: (15, 35), BLUE: (95, 130)}
-MIN_SAT = {GOLD: 120, BLUE: 90}
-MIN_VAL = {GOLD: 120, BLUE: 110}
+#
+# Пороги насыщенности и яркости низкие намеренно. Сектор по мере сужения
+# ТУСКНЕЕТ: замерено падение медианной V с ~190 до ~140 и S с ~110 до ~81 к
+# концу жизни. При исходных порогах (S>120) узкие сектора отсекались не по
+# ширине, а по цвету — и никакое снижение порога ширины их бы не вернуло.
+#
+# Ниже опускать нельзя: обод циферблата деревянный, тон у него тот же, и на
+# S<65 он сам начинает распознаваться как цель (доля отброшенных широких дуг
+# подскакивает с 34 до 248).
+# Кончик стрелки — почти чистый белый: замерено S=0..7 при V=255 на радиусах
+# 134..142, тогда как сектора насыщены (S 100..205). Белого во внешней части
+# кольца больше нигде нет: на живом кадре все 52 таких пикселя легли на угол
+# стрелки, ни одного ложного. Это надёжнее и дешевле, чем разделять стрелку и
+# синие сектора по угловой ширине, чем занималась первая версия.
+WHITE_MIN_VAL = 190
+WHITE_MAX_SAT = 70
+NEEDLE_BAND_START = 0.5   # доля кольца, от которой искать белый кончик
+
+HUE = {GOLD: (13, 40), BLUE: (95, 132)}
+MIN_SAT = {GOLD: 80, BLUE: 75}
+# Отсев идёт по насыщенности, а не по яркости: на живом кадре тонкий золотой
+# сектор имел V=54, а голубой V=81 — при прежних порогах 90 и 95 оба были
+# невидимы. Фон в пустых местах кольца держится на V 17-24, так что порог 50
+# от него отделяет уверенно.
+MIN_VAL = {GOLD: 50, BLUE: 55}
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +107,29 @@ class DialGeometry:
     def band(self) -> slice:
         return slice(self.inner, self.outer)
 
+    def to_spec(self, size: tuple[int, int]) -> DialSpec:
+        """В доли размера ROI — в таком виде геометрия хранится в профиле."""
+        width, height = size
+        scale = float(max(width, height))
+        return DialSpec(
+            center_x=self.center[0] / width,
+            center_y=self.center[1] / height,
+            inner=self.inner / scale,
+            outer=self.outer / scale,
+        )
+
+    @classmethod
+    def from_spec(cls, spec: DialSpec, size: tuple[int, int]) -> DialGeometry:
+        width, height = size
+        scale = float(max(width, height))
+        outer = int(round(spec.outer * scale))
+        return cls(
+            center=(spec.center_x * width, spec.center_y * height),
+            radius=float(outer),
+            inner=int(round(spec.inner * scale)),
+            outer=outer,
+        )
+
 
 def _edge_flatness(xs: np.ndarray, ys: np.ndarray, cx: float, cy: float, bins: int = 72) -> float:
     """Насколько внешняя граница следа похожа на окружность.
@@ -128,6 +174,7 @@ def estimate_geometry(
     *,
     threshold: float = 20.0,
     min_coverage: float = 0.45,
+    min_pixels: int = 40,
 ) -> DialGeometry:
     """Найти циферблат по тому, что на кадрах движется.
 
@@ -163,13 +210,34 @@ def estimate_geometry(
     coverage = np.zeros(limit)
     for r in range(limit):
         here = binned[radii == r]
-        coverage[r] = len(np.unique(here)) / bins if len(here) else 0.0
+        # На малых радиусах пикселей мало, и десяток точек покрывает
+        # половину угловых секторов, изображая кольцо. Так «кольцом»
+        # оказывался центральный таймер: 0..37 вместо 60..165.
+        if len(here) < min_pixels:
+            continue
+        coverage[r] = len(np.unique(here)) / bins
 
     ring = np.nonzero(coverage > min_coverage)[0]
     if len(ring) < 5:
-        raise ValueError("кольцо не найдено: движение не охватывает все углы")
+        raise ValueError(
+            "кольцо не найдено: движение не охватывает все углы. Кадры должны "
+            "быть распределены по времени так, чтобы стрелка успела обойти круг "
+            "(полный оборот ~2.8 с). Подряд идущие кадры одной секунды дают лишь "
+            "треть окружности."
+        )
+    if ring.max() - ring.min() < 15:
+        raise ValueError(
+            f"найденное кольцо слишком узкое ({ring.min()}..{ring.max()}): "
+            f"это не циферблат"
+        )
 
     inner, outer = int(ring.min()), int(ring.max())
+    # Внутренний диск с таймером к делу не относится, а движение в нём есть
+    # (цифры меняются) и растягивает кольцо внутрь. По замерам стрелка живёт
+    # на радиусах от 0.53 внешнего, сектора от 0.55 — берём 0.45 с запасом.
+    # Лишние радиусы стоят времени: с кольцом 25..154 детектор вылезал за
+    # бюджет (5.02 мс), с 69..154 укладывается вдвое.
+    inner = max(inner, int(outer * 0.45))
     # Уточняем центр по одному только кольцу: центральный текст больше не
     # тянет центроид на себя.
     in_ring = (radii >= inner) & (radii <= outer)
@@ -259,6 +327,7 @@ class LockpickDetector(BaseDetector):
         geometry: DialGeometry,
         *,
         needle_window_deg: float = 13.0,
+        needle_mask_deg: float = 7.0,
         min_sector_deg: float = 10.0,
         max_sector_deg: float = 40.0,
         min_needle_weight: float = 6.0,
@@ -268,6 +337,7 @@ class LockpickDetector(BaseDetector):
         super().__init__(**kwargs)
         self.geometry = geometry
         self.needle_window = max(int(needle_window_deg / DEG_PER_STEP), 3)
+        self.needle_mask_deg = needle_mask_deg
         self.min_sector_steps = max(int(min_sector_deg / DEG_PER_STEP), 2)
         self.max_sector_steps = max(int(max_sector_deg / DEG_PER_STEP), self.min_sector_steps + 1)
         self.min_needle_weight = min_needle_weight
@@ -315,16 +385,24 @@ class LockpickDetector(BaseDetector):
         value = hsv[..., 2].astype(np.float32) * (mask.astype(np.float32) / 255.0)
         return value.sum(axis=1) / 255.0
 
+    def _needle_profile(self, hsv: np.ndarray) -> np.ndarray:
+        """Профиль белого кончика стрелки по углам.
+
+        Ищем яркое и НЕнасыщенное — то есть белое. Сектора всегда насыщены,
+        поэтому путаницы быть не может; блики золота отсекаются порогом по
+        насыщенности.
+        """
+        height = hsv.shape[1]
+        outer = hsv[:, int(height * NEEDLE_BAND_START):]
+        mask = cv2.inRange(outer, (0, 0, WHITE_MIN_VAL), (180, WHITE_MAX_SAT, 255))
+        return mask.sum(axis=1, dtype=np.float32) / 255.0
+
     def _detect(self, frame: Frame) -> LockpickObservation | None:
         hsv = self._polar_hsv(frame.image)
 
-        blue_mask = self._mask(hsv, BLUE)
         gold = self._count_profile(self._mask(hsv, GOLD))
-        blue = self._count_profile(blue_mask)
-
-        peaks, _ = _circular_tophat(self._bright_profile(hsv, blue_mask), self.needle_window)
-        _, blue_plateau = _circular_tophat(blue, self.needle_window)
-        needle = self._find_needle(peaks)
+        blue = self._count_profile(self._mask(hsv, BLUE))
+        needle = self._find_needle(self._needle_profile(hsv))
 
         # Sanity-check (FR-VIS-4): нет стрелки — значит в кадре не циферблат
         # (меню, экран результата, перекрытое окно). Отдать по такому кадру
@@ -332,12 +410,17 @@ class LockpickDetector(BaseDetector):
         if needle is None:
             return None
 
-        sectors = self._find_sectors(blue_plateau, BLUE) + self._find_sectors(gold, GOLD)
+        # Из синего профиля вычитаем саму стрелку по её найденному углу, а не
+        # «всё узкое» открытием: узкий синий сектор (замерено 10°) открытием
+        # стирался вместе со стрелкой и становился невидим. У золота такой
+        # проблемы нет — там открытие не применяется вовсе.
+        sectors = self._find_sectors(self._without_needle(blue, needle), BLUE)
+        sectors += self._find_sectors(gold, GOLD)
         sectors.sort(key=lambda s: s.angle)
 
         return LockpickObservation(
             t=frame.t,
-            confidence=float(np.clip(peaks.max() / 30.0, 0.0, 1.0)),
+            confidence=1.0,
             values={"needle": needle, "sectors": float(len(sectors))},
             needle=needle,
             sectors=tuple(sectors),
@@ -355,6 +438,20 @@ class LockpickDetector(BaseDetector):
         if weights.sum() <= 0:
             return None
         return _centroid(indices, weights)
+
+    def _without_needle(self, profile: np.ndarray, needle: float) -> np.ndarray:
+        """Занулить вклад стрелки, оставив всё остальное.
+
+        Стрелка и синие сектора одного цвета, поэтому её надо убрать — но
+        именно её, по известному углу, а не всё узкое подряд.
+        """
+        cleaned = profile.copy()
+        # Узко: сама стрелка ~5°. Широкая маска разрезала синий сектор так,
+        # что замыкание уже не сшивало половинки обратно.
+        half = max(int(self.needle_mask_deg / DEG_PER_STEP) // 2, 2)
+        centre = int(round(needle / DEG_PER_STEP))
+        cleaned[(np.arange(centre - half, centre + half + 1)) % ANGLE_STEPS] = 0.0
+        return cleaned
 
     def _find_sectors(self, plateau: np.ndarray, kind: str) -> list[Sector]:
         # Замыкание до поиска дуг: стрелка, проходя поверх сектора, режет
