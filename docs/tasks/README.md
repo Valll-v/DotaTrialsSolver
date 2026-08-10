@@ -15,7 +15,7 @@
 | [T-05](T-05-replay-grabber.md) | Реплей-грабер | M2 | **готово** | FR-RPL-1…5 |
 | [T-06](T-06-roi-calibration.md) | Калибровка ROI | M2 | **готово** | FR-ROI-1…4 |
 | [T-07](T-07-detector-interface.md) | Интерфейс детектора и debug-вид | M2 | **готово** | FR-VIS-1,2,6 · FR-OBS-1,2 |
-| [T-08](T-08-sendinput.md) | SendInput | M3 | не начато | FR-INP-1…7 |
+| [T-08](T-08-sendinput.md) | SendInput | M3 | код готов, живая проверка после T-09 | FR-INP-1…7 |
 | [T-09](T-09-kill-switch.md) | Kill switch | M3 | не начато | FR-SAF-1…5 |
 | [T-10](T-10-scheduler.md) | Планировщик | M3 | не начато | FR-SCH-1…7 |
 | [T-11](T-11-latency-calibration.md) | Калибровка латентности | M3 | не начато | FR-LAT-1…6 |
