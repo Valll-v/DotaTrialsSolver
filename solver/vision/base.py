@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 BUDGET_MS = 5.0
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Observation:
     """Измерение по одному кадру.
 

@@ -23,7 +23,7 @@
 | [T-13](T-13-cli.md) | CLI и сводка прогона | M4 | не начато | FR-CLI-1…5 · FR-OBS-3,4 |
 | [T-14](T-14-test-harness.md) | Тестовая обвязка | M4 | не начато | FR-TST-1…5 |
 | [T-15](T-15-recording-analysis.md) | Разбор записи | M5 | **готово** (вне очереди) | — |
-| [T-16](T-16-first-detector.md) | Детектор | M5 | не начато | FR-VIS-1…6 |
+| [T-16](T-16-first-detector.md) | Детектор | M5 | **готово** | FR-VIS-1…6 |
 | [T-17](T-17-first-solver.md) | Солвер | M5 | не начато | FR-SLV-2…6 |
 | [T-18](T-18-public-repo-hygiene.md) | Гигиена публичного репозитория | M0 | не начато | FR-SEC-1…8 |
 
