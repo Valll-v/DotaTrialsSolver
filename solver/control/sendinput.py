@@ -20,6 +20,8 @@ from contextlib import contextmanager
 from ctypes import wintypes
 from typing import Callable
 
+from solver.control.layout import KeyboardLayout
+
 log = logging.getLogger(__name__)
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -230,6 +232,48 @@ class InputSender:
         self._send([_mouse_input(flags[0 if down else 1])])
         self._emit(kind, time.perf_counter(), button=button)
         return True
+
+    def type_text(self, text: str, layout: KeyboardLayout, *,
+                  gap_ms: float | None = None) -> int:
+        """Напечатать строку. Возвращает число отправленных символов.
+
+        Раскладка передаётся явно и не имеет умолчания: подставить свою —
+        значит напечатать в игру не то, ничего при этом не заметив
+        (см. `solver/control/layout.py`). Брать её надо у окна игры и перед
+        каждым словом.
+
+        Набор прерывается посередине, если сработала аварийная остановка:
+        слово длиной в десяток знаков занимает сотни миллисекунд, и ждать
+        его конца — значит держать F12 незаряженным всё это время.
+        Модификаторы при этом не залипают: down и up каждого знака уходят
+        одной парой, и прерванный знак не отправляется вовсе.
+        """
+        strokes = layout.keystrokes(text)   # отказ на всю строку сразу
+        gap = self.press_ms if gap_ms is None else gap_ms
+        typed = 0
+        for index, stroke in enumerate(strokes):
+            modifiers = stroke.modifier_scancodes
+            down = [_key_input(code, extended=False, up=False) for code in modifiers]
+            down.append(_key_input(stroke.scancode, extended=stroke.extended, up=False))
+            up = [_key_input(stroke.scancode, extended=stroke.extended, up=True)]
+            up.extend(_key_input(code, extended=False, up=True) for code in reversed(modifiers))
+
+            sent_at = self._press(
+                kind="char",
+                detail={"char": stroke.char, "scancode": stroke.scancode,
+                        "shift": stroke.shift, "index": index},
+                down=down,
+                up=up,
+            )
+            if sent_at is None:
+                log.warning("набор %r прерван на знаке %d из %d", text, index, len(strokes))
+                break
+            typed += 1
+            if gap > 0 and index + 1 < len(strokes) and not self.dry_run:
+                time.sleep(gap / 1000.0)
+
+        self._emit("type", time.perf_counter(), text=text, typed=typed, total=len(strokes))
+        return typed
 
     def key(self, name: str) -> float | None:
         """Нажатие клавиши скан-кодом (FR-INP-2)."""
