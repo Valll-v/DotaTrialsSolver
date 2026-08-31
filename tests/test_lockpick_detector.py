@@ -125,13 +125,61 @@ class TestNeedle:
     def test_empty_frame_gives_none(self):
         assert detect(np.zeros((SIZE, SIZE, 3), np.uint8)) is None
 
+    def test_scattered_white_is_not_a_needle(self):
+        """Белый текст поверх ROI не должен сходить за стрелку.
+
+        Экран результатов рисует таблицу лидеров белым по тёмному; до
+        проверки концентрации детектор «находил стрелку» на ~99% таких
+        кадров, из-за чего перезапуск по бездействию не срабатывал.
+        """
+        image = np.full((SIZE, SIZE, 3), 30, np.uint8)
+        # Строки «текста»: короткие белые штрихи по всему кадру, как у
+        # таблицы лидеров. В кольцо попадают на десятках углов сразу.
+        for y in range(20, SIZE, 24):
+            for x in range(10, SIZE, 30):
+                cv2.line(image, (x, y), (x + 16, y), (250, 250, 250), 2)
+        assert detect(image) is None
+
+    def test_needle_survives_a_few_white_sparks(self):
+        """Пара искр вспышки не должна отнимать настоящую стрелку."""
+        image = make_dial(needle=210.0, sectors=())
+        for angle in (60.0, 100.0):
+            radians = np.deg2rad(angle)
+            point = (int(CENTER[0] + np.cos(radians) * (OUTER - 10)),
+                     int(CENTER[1] + np.sin(radians) * (OUTER - 10)))
+            cv2.circle(image, point, 2, (255, 255, 255), -1)
+        observation = detect(image)
+        assert observation is not None
+        assert angle_error(observation.needle, 210.0) < 3.0
+
 
 class TestNeedleOverBlueSector:
     """Ключевой случай: стрелка и синие сектора одного цвета и в одном кольце.
 
-    Радиус их не разделяет — распределения совпадают. Разделяет угловая
-    ширина, и именно ради этого случая стоит морфологический top-hat.
+    Радиус их не разделяет: на записи столбец по телу стрелки даёт 50
+    отсчётов профиля против 57 у настоящего сектора. Отделяет только
+    известный угол стрелки, поэтому её вклад вырезается из синего профиля.
     """
+
+    def test_needle_alone_is_not_a_blue_sector(self):
+        """Стрелка над пустым кольцом не должна стать целью.
+
+        До интерполяции окно стрелки зануляли, а дыру сшивали замыканием
+        на 13° — и оно склеивало стрелку с соседним сектором в дугу шире
+        40°, которая отбраковывалась целиком.
+        """
+        observation = detect(make_dial(needle=120.0, sectors=()))
+        assert observation is not None
+        assert [s for s in observation.sectors if s.kind == BLUE] == []
+
+    def test_needle_does_not_bridge_two_blue_sectors(self):
+        """Проходя между двумя целями, стрелка не должна слить их в одну."""
+        observation = detect(
+            make_dial(needle=120.0, sectors=((100.0, 16.0, BLUE), (140.0, 16.0, BLUE)))
+        )
+        assert observation is not None
+        blues = [s for s in observation.sectors if s.kind == BLUE]
+        assert len(blues) == 2, f"дуги слиплись: {[round(s.width) for s in blues]}"
 
     def test_needle_is_found_on_top_of_a_blue_sector(self):
         observation = detect(make_dial(needle=120.0, sectors=((120.0, 24.0, BLUE),)))
@@ -323,9 +371,16 @@ class TestAnnotate:
         assert detector.annotate(frame(make_dial()), None).shape == (SIZE, SIZE, 3)
 
 
+# Запись пришпилена по имени, а не берётся последней по сортировке: рядом
+# копятся записи боевых прогонов (--record), у которых в хвосте экран
+# результатов без стрелки, и «последняя запись» перестала означать «чистая
+# партия для голдена».
+GOLDEN_RECORDING = "20260810-040720-lockpick"
+
+
 @pytest.mark.skipif(
-    not list(RECORDINGS_DIR.glob("*lockpick*")) if RECORDINGS_DIR.exists() else True,
-    reason="нет записи lockpick (в репозиторий не коммитится)",
+    not (RECORDINGS_DIR / GOLDEN_RECORDING).is_dir(),
+    reason=f"нет записи {GOLDEN_RECORDING} (в репозиторий не коммитится)",
 )
 class TestAgainstRealRecording:
     """Голден-проверка на настоящей записи, если она есть на машине."""
@@ -333,7 +388,7 @@ class TestAgainstRealRecording:
     def observations(self):
         from solver.recording.player import open_recording
 
-        directory = sorted(RECORDINGS_DIR.glob("*lockpick*"))[-1]
+        directory = RECORDINGS_DIR / GOLDEN_RECORDING
         with open_recording(directory) as player:
             total = player.frame_count
             sample = [player.frame_at(i).image for i in np.linspace(0, total - 1, 40).astype(int)]

@@ -13,22 +13,91 @@ import argparse
 import statistics
 import sys
 import time
+from pathlib import Path
 
-from solver.capture.base import open_grabber
+# Скрипт запускается и без выставленного PYTHONPATH: корень проекта — на
+# каталог выше tools/.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import numpy as np
+
+from solver.capture.base import Frame, open_grabber
 from solver.capture.window import (
     client_rect_on_screen,
+    ensure_dpi_awareness,
     is_foreground,
     is_region_visible,
+    primary_monitor_rect,
     require_window,
 )
 from solver.config import Profile
 from solver.control.panic import PanicSwitch
 from solver.control.scheduler import ActionScheduler
 from solver.control.sendinput import InputSender
+from solver.recording.recorder import Recorder, estimate_disk, make_directory
 from solver.solvers.lockpick_predictive import LockpickPredictiveSolver
 from solver.solvers.lockpick_reactive import LockpickReactiveSolver
 from solver.vision.debug import DebugView
 from solver.vision.lockpick import DialGeometry, LockpickDetector, estimate_geometry
+from solver.vision.lockpick_score import read_score, read_time
+
+
+class ScoreBoard:
+    """Итог партии и сводка серии по счёту и таймеру с циферблата.
+
+    Чтение бессостоятельное и может отдать None (стрелка по области, экран
+    результата) — партию считаем по последнему прочитанному счёту. Смысл
+    всей затеи в числе на партию: без него разброс между прогонами (59–95%
+    распознавания при одном коде) хоронит любое сравнение вариантов.
+    """
+
+    def __init__(self, geometry: DialGeometry) -> None:
+        self.geometry = geometry
+        self.frames = 0
+        self.score_hits = 0
+        self.time_hits = 0
+        self.score: int | None = None
+        self.time: float | None = None
+        self.rounds: list[int] = []
+
+    def on_frame(self, frame: Frame) -> tuple[bool, bool]:
+        """Прочитать кадр; вернуть (счёт изменился, время изменилось)."""
+        self.frames += 1
+        image = np.asarray(frame.image)
+        score = read_score(image, self.geometry)
+        seconds = read_time(image, self.geometry)
+        score_changed = score is not None and score != self.score
+        time_changed = seconds is not None and seconds != self.time
+        if score is not None:
+            self.score_hits += 1
+            self.score = score
+        if seconds is not None:
+            self.time_hits += 1
+            self.time = seconds
+        return score_changed, time_changed
+
+    def end_round(self) -> int | None:
+        """Закрыть партию; вернуть её счёт, если он был прочитан."""
+        final = self.score
+        if final is not None:
+            self.rounds.append(final)
+        self.score = None
+        self.time = None
+        return final
+
+    def summary(self) -> str:
+        if not self.frames:
+            return "кадров не было"
+        text = (
+            f"счёт читался на {self.score_hits / self.frames:.0%} кадров, "
+            f"таймер на {self.time_hits / self.frames:.0%}"
+        )
+        if self.rounds:
+            text += (
+                f"; партий {len(self.rounds)}, счета {self.rounds}, "
+                f"медиана {statistics.median(self.rounds):.0f}"
+            )
+        return text
 
 
 def wait_ready(hwnd, roi, seconds: int) -> bool:
@@ -57,6 +126,8 @@ def main() -> int:
     parser.add_argument("--solver", choices=("predictive", "reactive"), default="predictive")
     parser.add_argument("--min-width", type=float, default=6.0,
                         help="минимальная ширина цели на момент прилёта клика")
+    parser.add_argument("--record", action="store_true",
+                        help="писать кадры и события прогона в recordings/ (T-20)")
     args = parser.parse_args()
 
     profile = Profile.load("lockpick")
@@ -85,6 +156,21 @@ def main() -> int:
     fired = 0
     occluded_frames = 0
     pending = None
+    recorder: Recorder | None = None
+    if args.record:
+        shape = (roi.height, roi.width, 3)
+        directory = make_directory("lockpick-run")
+        recorder = Recorder(
+            directory,
+            roi,
+            monitor=primary_monitor_rect(),
+            grabber="dxcam",
+            frame_shape=shape,
+            client=client,
+            profile=profile,
+            dpi_mode=ensure_dpi_awareness(),
+        )
+        print(f"запись прогона: {directory.name} ({estimate_disk(shape, 95.0, args.seconds)})")
     try:
         with open_grabber("dxcam", roi) as grabber:
             if profile.dial is not None:
@@ -110,6 +196,7 @@ def main() -> int:
 
             detector = LockpickDetector(geometry, min_sector_deg=args.min_sector,
                                         min_needle_weight=4.0)
+            board = ScoreBoard(geometry)
             if args.solver == "predictive":
                 solver = LockpickPredictiveSolver(
                     latency_s=latency.seconds, min_width_deg=args.min_width
@@ -133,6 +220,11 @@ def main() -> int:
                 всему, сбрасывает состояние кнопки на переходе, поэтому
                 зажимаем после каждого старта, а не однажды.
                 """
+                final = board.end_round()
+                if final is not None:
+                    print(f"  итог партии: {final}", flush=True)
+                if recorder is not None:
+                    recorder.event("round-end", score=final)
                 if args.boost:
                     sender.release_button("right")
                 sender.click("left")          # курсор лежит на кнопке старта
@@ -166,12 +258,23 @@ def main() -> int:
                     if now_visible != visible:
                         visible = now_visible
                         print("  область " + ("снова видна" if visible else "ПЕРЕКРЫТА"), flush=True)
-                if not visible:
-                    occluded_frames += 1
-
+                        if recorder is not None:
+                            recorder.event("visible" if visible else "occluded")
                 frame = grabber.grab()
                 if frame is None:
                     continue
+                # Считаем перекрытые КАДРЫ, а не обороты цикла: пустые
+                # итерации крутятся тысячами в секунду, и счётчик по ним
+                # изображал «8168 перекрытых» при восьми настоящих кадрах.
+                if not visible:
+                    occluded_frames += 1
+                if recorder is not None:
+                    recorder.write(frame, age_ms=(time.perf_counter() - frame.t) * 1000.0)
+
+                score_changed, _ = board.on_frame(frame)
+                if score_changed and recorder is not None:
+                    recorder.event("score", t=frame.t, score=board.score, time=board.time)
+
                 observation = detector.detect(frame)
 
                 # Партия кончилась, если стрелки давно нет. Курсор лежит на
@@ -199,9 +302,13 @@ def main() -> int:
                         pending = None
                     if action.kind == "cancel":
                         print(f"  план снят: {action.reason}", flush=True)
+                        if recorder is not None:
+                            recorder.event("plan-cancel", t=frame.t, reason=action.reason)
                     else:
                         fired += 1
                         print(f"  {action.reason}", flush=True)
+                        if recorder is not None:
+                            recorder.event("plan", t=frame.t, at=action.at, reason=action.reason)
                         pending = scheduler.fire_at(
                             max(action.at, time.perf_counter()),
                             lambda: sender.click("left"),
@@ -216,15 +323,24 @@ def main() -> int:
         scheduler.stop()
         view.stop()
         switch.disarm()
+        if recorder is not None:
+            meta = recorder.close()
+            print(f"запись прогона: {recorder.directory.name}, {meta.frame_count} кадров")
+
+    # Последняя партия ничем не завершилась — доложить и её.
+    final = board.end_round()
+    if final is not None:
+        print(f"итог последней партии: {final}")
 
     print()
     print(f"остановлено: {switch.status()}")
     print(f"цикл: {len(laps)} итераций, медиана {statistics.median(laps):.2f} мс, "
           f"p99 {sorted(laps)[int(len(laps) * 0.99) - 1]:.2f} мс" if laps else "итераций нет")
     if occluded_frames:
-        print(f"ВНИМАНИЕ: {occluded_frames} итераций область была перекрыта — "
-              f"в кадр шло чужое окно, эти данные ничего не значат")
+        print(f"ВНИМАНИЕ: {occluded_frames} кадров область была перекрыта — "
+              f"в них шло чужое окно, эти данные ничего не значат")
     print(f"детектор: {detector.stats.summary()}")
+    print(f"счёт: {board.summary()}")
     print(f"солвер: {solver.summary()}")
     print(f"планировщик: {scheduler.stats.summary()}")
     print(f"ввод: отправлено {sender.sent}, заблокировано {sender.blocked}")

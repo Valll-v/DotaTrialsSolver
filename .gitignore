@@ -33,3 +33,5 @@ secrets/
 *.jpg
 *.jpeg
 !docs/**/*.png
+# Шаблоны знаков для чтения счёта: усреднённые маски цифр, не скриншоты.
+!solver/vision/templates/*.png

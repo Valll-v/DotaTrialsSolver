@@ -52,6 +52,34 @@ MAX_LEAD_S = 0.6
 # Насколько должен сдвинуться план, чтобы стоило его перевыставлять.
 REPLAN_MS = 4.0
 
+# Цель обязана быть неподвижной. Сектора в игре стоят на месте до самого
+# исчезновения; всё, что «сектором» движется, — не цель, а артефакт: синее
+# свечение самой стрелки (едет вместе с ней и на разборе двух боевых
+# прогонов дало ВСЕ до единого промахи по «синим») или искры от попадания.
+#
+# Проверяем не «сколько секунд назад», а «насколько с тех пор уехала
+# стрелка»: артефакт движется ВМЕСТЕ с ней, поэтому мерить надо её путём.
+# Фиксированное окно по времени этого не умеет — при штрафном замедлении
+# (замерено 16-54°/с против обычных 128) свечение за 0.06 с смещается на
+# 1.2°, укладывается в допуск и снова становится «целью». Ровно так и
+# выглядел шторм кликов в пустоту после промаха.
+#
+# Порог пути выбран вчетверо больше допуска: пока стрелка не ушла на 12°,
+# сказать о кандидате нечего.
+NEEDLE_TRAVEL_DEG = 12.0
+STATIC_TOLERANCE_DEG = 2.5
+# Насколько далеко в прошлое смотреть. Больше секунды бессмысленно: сектор
+# живёт около 3.8 с и за это время успевает заметно сузиться.
+STATIC_MEMORY_S = 1.2
+
+# Насколько близко стрелка должна подойти к цели, чтобы её исчезновение
+# перестало что-либо значить. Стрелка и синие сектора одного цвета и одного
+# уровня яркости, поэтому подходящая стрелка закрывает цель собой: замерено,
+# что синий сектор виден лишь на 53% кадров, когда стрелка ближе 12°, против
+# 94% вдали. Снимать план по такому исчезновению — значит отменять выстрел
+# ровно в последние 100 мс перед прилётом, уже прицелившись.
+OCCLUSION_DEG = 15.0
+
 
 @dataclass(frozen=True, slots=True)
 class Plan:
@@ -91,18 +119,25 @@ class LockpickPredictiveSolver:
         self.replan_s = replan_ms / 1000.0
 
         self._history: deque[tuple[float, float]] = deque(maxlen=history)
+        # История секторов для проверки статичности. Хранится дольше окна
+        # STATIC_AGE_S с запасом; чистится по времени в _note.
+        self._sector_history: deque[tuple[float, tuple[Sector, ...]]] = deque()
         self._plan: Plan | None = None
         self._last_fire_t: float | None = None
         self.planned = 0
         self.dropped = 0
         self.skipped_too_narrow = 0
         self.skipped_unreachable = 0
-        # Допуск на сдвиг прогноза, при котором план ещё считается верным.
-        # Мельче — начинается шторм перевыставлений, крупнее — клик уедет.
+        self.skipped_moving = 0
+        # Допуск на сдвиг прогноза, при котором план ещё считается верным:
+        # нижняя граница плюс доля от упреждения. Мельче — шторм
+        # перевыставлений, крупнее — клик уедет мимо.
         self.tolerance_s = 0.025
+        self.tolerance_fraction = 0.10
 
     def reset(self) -> None:
         self._history.clear()
+        self._sector_history.clear()
         self._plan = None
         self._last_fire_t = None
 
@@ -137,6 +172,25 @@ class LockpickPredictiveSolver:
             if speed is not None and step != 0 and np.sign(step) != np.sign(speed):
                 self._history.clear()
         self._history.append((observation.t, observation.needle))
+        # Историю секторов на развороте НЕ чистим: сектора статичны и их
+        # прошлое остаётся верным независимо от манёвров стрелки.
+        self._sector_history.append((observation.t, observation.needle, observation.sectors))
+        horizon = observation.t - STATIC_MEMORY_S
+        while self._sector_history and self._sector_history[0][0] < horizon:
+            self._sector_history.popleft()
+
+    def _is_static(self, sector: Sector, now: float, needle: float) -> bool:
+        """Стоял ли сектор на месте, пока стрелка уходила от него."""
+        for t, then, sectors in self._sector_history:
+            if abs((needle - then + 180.0) % 360.0 - 180.0) < NEEDLE_TRAVEL_DEG:
+                continue   # стрелка с тех пор почти не сдвинулась — не судим
+            for old in sectors:
+                if old.kind != sector.kind:
+                    continue
+                delta = abs((old.angle - sector.angle + 180.0) % 360.0 - 180.0)
+                if delta <= STATIC_TOLERANCE_DEG:
+                    return True
+        return False
 
     # --- планирование -----------------------------------------------------
 
@@ -151,6 +205,9 @@ class LockpickPredictiveSolver:
     def _candidates(self, observation: LockpickObservation, speed: float) -> list[Plan]:
         plans = []
         for sector in observation.sectors:
+            if not self._is_static(sector, observation.t, observation.needle):
+                self.skipped_moving += 1
+                continue
             lead = self._time_to(observation.needle, sector.angle, speed)
             if lead > self.max_lead_s:
                 self.skipped_unreachable += 1
@@ -285,13 +342,28 @@ class LockpickPredictiveSolver:
             None,
         )
         if target is None:
-            return False   # сектор исчез или был взят
+            # Стрелка уже накрыла цель — её отсутствие в кадре не новость,
+            # а тень от самой стрелки. План оставляем как есть: он рассчитан
+            # по обстановке, которая с тех пор не менялась.
+            occluded = abs(
+                (observation.needle - plan.sector.angle + 180.0) % 360.0 - 180.0
+            ) < OCCLUSION_DEG
+            return occluded   # иначе сектор исчез или был взят
 
         arrival = observation.t + self._time_to(observation.needle, target.angle, speed)
-        return abs(arrival - plan.arrival) < self.tolerance_s
+
+        # Допуск растёт вместе с упреждением. Абсолютные 25 мс убивали любой
+        # дальний план: при прилёте через 584 мс ошибка оценки скорости всего
+        # в 5% сдвигает расчёт на 29 мс, и план снимался, хотя цель, угол и
+        # абсолютный момент прилёта не менялись — в логе это выглядело как
+        # три подряд «план снят» по одному и тому же сектору 329.7°.
+        lead = max(plan.arrival - observation.t, 0.0)
+        tolerance = max(self.tolerance_s, lead * self.tolerance_fraction)
+        return abs(arrival - plan.arrival) < tolerance
 
     def summary(self) -> str:
         return (
             f"планов {self.planned}, снято устаревших {self.dropped}, "
-            f"пропущено: узких {self.skipped_too_narrow}, далёких {self.skipped_unreachable}"
+            f"пропущено: узких {self.skipped_too_narrow}, далёких {self.skipped_unreachable}, "
+            f"подвижных {self.skipped_moving}"
         )

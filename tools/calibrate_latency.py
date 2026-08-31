@@ -8,6 +8,11 @@ from __future__ import annotations
 
 import sys
 import time
+from pathlib import Path
+
+# Скрипт запускается и без выставленного PYTHONPATH: корень проекта — на
+# каталог выше tools/.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from solver.calibration.latency import calibrate_latency
 from solver.capture.base import open_grabber
