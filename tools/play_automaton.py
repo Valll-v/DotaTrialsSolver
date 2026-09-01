@@ -41,6 +41,7 @@ from solver.config import Profile, ProfileError
 from solver.control.hotkey import HotkeyError, HotkeyLatch
 from solver.control.layout import LayoutError, layout_for_window
 from solver.control.panic import PanicSwitch
+from solver.control.scheduler import TimerResolution
 from solver.control.sendinput import InputSender
 from solver.recording.recorder import Recorder, estimate_disk, make_directory
 from solver.solvers.automaton_attack import AutomatonAttackSolver
@@ -173,28 +174,51 @@ def run_sweep(hwnd: int, sender: InputSender, switch: PanicSwitch,
     frames = 0
     print(f"ПЕРЕБОР: гоню A-Z по кругу {seconds:.0f} с, F12 — стоп", flush=True)
 
+    # Пауза между проходами — это обычный сон, а Windows без timeBeginPeriod
+    # спит квантами 15.6 мс: просьба поспать 4 мс превратилась бы в 16, и темп
+    # упёрся бы не в игру, а в разрешение таймера (FR-SCH-2).
+    timer = TimerResolution(1)
+    timer.begin()
+    try:
+        sweeps, frames = _sweep_loop(sender, switch, recorder, grabber, layout,
+                                     alphabet, started, seconds, gap_ms)
+    finally:
+        timer.end()
+
+    elapsed = time.perf_counter() - started
+    print(f"\nпроходов {sweeps} за {elapsed:.1f} с "
+          f"({sweeps / max(elapsed, 1e-9):.1f} в секунду, "
+          f"{elapsed / max(sweeps, 1) * 1000:.1f} мс на проход)")
+    print(f"знаков отправлено: {sweeps * len(alphabet)}, "
+          f"это {sweeps * len(alphabet) / max(elapsed, 1e-9):.0f} в секунду")
+    if recorder is not None:
+        print(f"кадров записано: {frames}")
+
+
+def _sweep_loop(sender: InputSender, switch: PanicSwitch,
+                recorder: Recorder | None, grabber, layout, alphabet: str,
+                started: float, seconds: float, gap_ms: float) -> tuple[int, int]:
+    """Собственно цикл перебора. Возвращает (проходов, кадров)."""
+    sweeps = 0
+    frames = 0
     while time.perf_counter() - started < seconds and not switch.tripped:
         if recorder is not None:
             frame = grabber.grab()
             if frame is not None:
                 recorder.write(frame)
                 frames += 1
-        sent = sender.type_text(alphabet, layout, emit_chars=False)
+        # Весь алфавит уходит одним вызовом SendInput. По знакам проход стоил
+        # бы 52 мс, из которых почти всё — сон между нажатием и отпусканием;
+        # залпом он уходит за 0.11 мс, и темп задаёт уже только пауза ниже.
+        sent = sender.type_burst(alphabet, layout)
         if sent < len(alphabet):
-            break                      # аварийная остановка посреди прохода
+            break                      # аварийная остановка перед залпом
         sweeps += 1
         if recorder is not None and sweeps % 20 == 0:
             recorder.event("sweep", count=sweeps)
         if gap_ms > 0:
             time.sleep(gap_ms / 1000.0)
-
-    elapsed = time.perf_counter() - started
-    print(f"\nпроходов {sweeps} за {elapsed:.1f} с "
-          f"({sweeps / max(elapsed, 1e-9):.1f} в секунду, "
-          f"{elapsed / max(sweeps, 1) * 1000:.0f} мс на проход)")
-    print(f"знаков отправлено: {sweeps * len(alphabet)}")
-    if recorder is not None:
-        print(f"кадров записано: {frames}")
+    return sweeps, frames
 
 
 
@@ -222,8 +246,12 @@ def main() -> int:
     parser.add_argument("--sweep", action="store_true",
                         help="перебор: гнать A-Z по кругу, ничего не читая. "
                              "Опыт для сравнения с обычным режимом по счёту")
-    parser.add_argument("--sweep-gap-ms", type=float, default=0.0,
-                        help="пауза между проходами перебора")
+    parser.add_argument("--sweep-gap-ms", type=float, default=16.0,
+                        help="пауза между проходами перебора. Сам проход уходит "
+                             "залпом за 0.11 мс, так что темп задаёт только она: "
+                             "16 мс это примерно кадр игры и 62 прохода в секунду, "
+                             "8 мс — вдвое больше. Если ввод начнёт отставать от "
+                             "происходящего, очередь забивается и паузу надо поднять")
     parser.add_argument("--cautious", action="store_true",
                         help="не набирать слова, которых нет в словаре")
     parser.add_argument("--countdown", type=int, default=5)

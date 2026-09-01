@@ -289,6 +289,48 @@ class InputSender:
             up=[_key_input(code, extended=extended, up=True)],
         )
 
+
+    def type_burst(self, text: str, layout: KeyboardLayout) -> int:
+        """Отправить всю строку **одним** вызовом SendInput.
+
+        `type_text` шлёт каждый знак отдельно и спит между нажатием и
+        отпусканием: так надо, когда важно, чтобы игра успела разглядеть
+        каждое нажатие. Для перебора алфавита это чистые накладные расходы —
+        26 знаков стоят 52 мс, из которых почти всё сон.
+
+        Здесь все нажатия и отпускания складываются в один массив и уходят
+        разом. Windows кладёт их в очередь ввода в том же порядке, так что
+        игра увидит ту же последовательность, только вся она окажется в
+        очереди за один такт.
+
+        Прервать такой залп посреди нельзя — но он и длится доли миллисекунды,
+        поэтому аварийная остановка проверяется перед ним, а не внутри.
+        """
+        strokes = layout.keystrokes(text)
+        reason = self.blocked_reason() if self.blocked_reason is not None else None
+        if reason is not None:
+            self.blocked += 1
+            self._emit("burst_blocked", time.perf_counter(), text=text, reason=reason)
+            return 0
+
+        events: list[INPUT] = []
+        for stroke in strokes:
+            modifiers = stroke.modifier_scancodes
+            events.extend(_key_input(code, extended=False, up=False) for code in modifiers)
+            events.append(_key_input(stroke.scancode, extended=stroke.extended, up=False))
+            events.append(_key_input(stroke.scancode, extended=stroke.extended, up=True))
+            events.extend(_key_input(code, extended=False, up=True)
+                          for code in reversed(modifiers))
+
+        sent_at = time.perf_counter()
+        if self.dry_run:
+            self._emit("burst_dry", sent_at, text=text, keys=len(events))
+            return len(strokes)
+        self._send(events)
+        self.sent += len(strokes)
+        self._emit("burst", sent_at, text=text, keys=len(events))
+        return len(strokes)
+
     # --- внутреннее ------------------------------------------------------
 
     def _press(self, *, kind: str, detail: dict, down: list[INPUT], up: list[INPUT],

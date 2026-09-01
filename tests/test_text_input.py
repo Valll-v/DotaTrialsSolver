@@ -193,6 +193,26 @@ class TestTyping:
         summary = [detail for kind, detail in events if kind == "type"]
         assert summary and summary[0]["typed"] == 1 and summary[0]["total"] == 3
 
+    def test_burst_goes_in_a_single_call(self):
+        """Залп нужен перебору алфавита: по знакам проход стоит 52 мс сна,
+        залпом — 0.1 мс, и тормозит уже только игра."""
+        sender = FakeSender()
+        assert sender.type_burst("фы", RUSSIAN) == 2
+        assert len(sender.batches) == 1, "залп ушёл несколькими вызовами"
+        assert scans(sender) == [(0x1E, False), (0x1E, True),
+                                 (0x1F, False), (0x1F, True)]
+
+    def test_burst_respects_the_panic_switch(self):
+        """Прервать залп посреди нельзя, поэтому остановка проверяется до него."""
+        sender = FakeSender(blocked_reason=lambda: "F12")
+        assert sender.type_burst("фы", RUSSIAN) == 0
+        assert sender.batches == []
+
+    def test_burst_leaves_no_key_pressed(self):
+        sender = FakeSender()
+        sender.type_burst("Фф", RUSSIAN)
+        assert all(count == 0 for count in balance(sender).values()), balance(sender)
+
     def test_each_character_is_logged_with_its_index(self):
         """Чтобы опечатку было видно по логу до знака (PRD Р5)."""
         events: list[tuple[str, dict]] = []
