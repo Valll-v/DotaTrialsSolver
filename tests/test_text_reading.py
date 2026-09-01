@@ -116,6 +116,26 @@ class TestReading:
         lines = read_lines(image)
         assert [line.text for line in lines] == ["BOTTLE"]
 
+    def test_shrunken_line_is_not_thrown_away(self):
+        """Игра ужимает длинные фразы, чтобы они влезли в арену.
+
+        «WOMEN AND CHILDREN AND KUNKKA FIRST» за 250 очков нарисована строкой
+        в 7 пикселей против обычных 15–16, и пороги высоты отбрасывали её до
+        всякого разбора: на самых дорогих фразах ввода не было совсем.
+
+        Здесь проверяется только то, что такая строка **находится**: верность
+        чтения на искусственно уменьшенной картинке проверяла бы качество
+        передискретизации, а не кода. Чтение проверено голден-тестом на
+        настоящей записи, где мелкий кегль нарисован самой игрой.
+        """
+        import cv2
+
+        image = render("SANGE AND YASHA AND KAYA")
+        small = cv2.resize(image, None, fx=0.55, fy=0.55, interpolation=cv2.INTER_AREA)
+        rects = find_lines(text_mask(small))
+        assert len(rects) == 1
+        assert rects[0].height < 12
+
     def test_reads_phrase_with_space(self):
         """«MYSTIC STAFF» — одна цель, а не две.
 
@@ -206,6 +226,8 @@ class TestGolden:
         ("20260831-191834-automaton-attack", 552, "BLOODTHORN"),
         ("20260831-193753-automaton-attack", 326, "DAGON"),
         ("20260831-193753-automaton-attack", 458, "SILVER EDGE"),
+        # Ужатая фраза за 250 очков: строка вдвое ниже обычной.
+        ("20260901-040501-automaton-run", 243, "YOU LL MAKE A NICE SNOW ANGEL"),
     )
 
     @pytest.mark.parametrize("name,frame,expected", CASES)
