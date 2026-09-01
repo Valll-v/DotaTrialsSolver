@@ -211,7 +211,11 @@ class TestSolver:
             t += 0.05
             if solver.on_observation(observation(t, word(text, 300 + index))) is not None:
                 typed += 1
-        assert typed <= 3, f"наборов {typed}: дрожание разбора снова плодит слова"
+        # Инвариант — не абсолютное число, а потолок попыток: дрожание разбора
+        # не должно превращать одно слово в поток новых целей.
+        assert typed <= solver.max_attempts, (
+            f"наборов {typed}: дрожание разбора снова плодит слова"
+        )
 
     def test_flickering_reading_still_gets_typed(self):
         """Длинная фраза читается чуть по-разному, и набор обязан начаться.

@@ -152,6 +152,52 @@ def manual_assist(hwnd: int, sender: InputSender, solver: AutomatonAttackSolver,
 
 
 
+def run_sweep(hwnd: int, sender: InputSender, switch: PanicSwitch,
+              recorder: Recorder | None, grabber, seconds: float,
+              gap_ms: float) -> None:
+    """Перебор алфавита без всякого чтения.
+
+    Держится на том, что игра **игнорирует неверную букву**: раз так, полный
+    проход A-Z гарантированно продвигает слово ровно на один знак, каким бы
+    оно ни было. Читать при этом нечего — отсюда и смысл опыта: сравнить
+    счёт с обычным режимом и узнать, чего стоит распознавание.
+
+    Гипотеза, ради которой это и затевалось: у каждого слова на экране свой
+    указатель (на скриншоте у двух слов разом подсвечена первая буква), и
+    тогда один проход двигает **все** слова, а не одно.
+    """
+    alphabet = "abcdefghijklmnopqrstuvwxyz"
+    layout = layout_for_window(hwnd)
+    started = time.perf_counter()
+    sweeps = 0
+    frames = 0
+    print(f"ПЕРЕБОР: гоню A-Z по кругу {seconds:.0f} с, F12 — стоп", flush=True)
+
+    while time.perf_counter() - started < seconds and not switch.tripped:
+        if recorder is not None:
+            frame = grabber.grab()
+            if frame is not None:
+                recorder.write(frame)
+                frames += 1
+        sent = sender.type_text(alphabet, layout, emit_chars=False)
+        if sent < len(alphabet):
+            break                      # аварийная остановка посреди прохода
+        sweeps += 1
+        if recorder is not None and sweeps % 20 == 0:
+            recorder.event("sweep", count=sweeps)
+        if gap_ms > 0:
+            time.sleep(gap_ms / 1000.0)
+
+    elapsed = time.perf_counter() - started
+    print(f"\nпроходов {sweeps} за {elapsed:.1f} с "
+          f"({sweeps / max(elapsed, 1e-9):.1f} в секунду, "
+          f"{elapsed / max(sweeps, 1) * 1000:.0f} мс на проход)")
+    print(f"знаков отправлено: {sweeps * len(alphabet)}")
+    if recorder is not None:
+        print(f"кадров записано: {frames}")
+
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Прогон «Атаки автоматонов»")
     parser.add_argument("--live", action="store_true", help="слать настоящие нажатия")
@@ -159,12 +205,25 @@ def main() -> int:
     parser.add_argument("--profile", default="automaton-attack")
     parser.add_argument("--debug-view", action="store_true")
     parser.add_argument("--record", action="store_true", help="писать кадры и события")
-    parser.add_argument("--press-ms", type=float, default=20.0,
-                        help="пауза между нажатием и отпусканием знака")
+    parser.add_argument("--press-ms", type=float, default=1.0,
+                        help="пауза между нажатием и отпусканием знака. "
+                             "Единица проверена на стенде: игра знаков не теряет, "
+                             "рекорд 31 000 получен именно так. Общее правило "
+                             "проекта (15-25 мс) писалось про клики мышью в другой "
+                             "миниигре и сюда не переносится")
     parser.add_argument("--gap-ms", type=float, default=None,
                         help="пауза между знаками; по умолчанию равна --press-ms. "
                              "Вместе они дают цену знака: 20+20 это 40 мс, то есть "
                              "0.8 с на фразу из двадцати букв")
+    parser.add_argument("--min-gap-ms", type=float, default=None,
+                        help="нижняя пауза между любыми наборами; потолок темпа")
+    parser.add_argument("--retry-ms", type=float, default=None,
+                        help="через сколько дожимать то же слово")
+    parser.add_argument("--sweep", action="store_true",
+                        help="перебор: гнать A-Z по кругу, ничего не читая. "
+                             "Опыт для сравнения с обычным режимом по счёту")
+    parser.add_argument("--sweep-gap-ms", type=float, default=0.0,
+                        help="пауза между проходами перебора")
     parser.add_argument("--cautious", action="store_true",
                         help="не набирать слова, которых нет в словаре")
     parser.add_argument("--countdown", type=int, default=5)
@@ -218,8 +277,25 @@ def main() -> int:
                          blocked_reason=switch.reason,
                          on_event=(lambda kind, **detail: recorder.event(kind, **detail))
                          if recorder is not None else None)
+    if args.sweep:
+        try:
+            with open_grabber("dxcam", roi) as grabber:
+                run_sweep(hwnd, sender, switch, recorder, grabber,
+                          args.seconds, args.sweep_gap_ms)
+        finally:
+            switch.disarm()
+            if assist is not None:
+                assist.stop()
+            if recorder is not None:
+                recorder.close()
+        return 0
+
     detector = AutomatonAttackDetector()
-    solver = AutomatonAttackSolver(type_unknown=not args.cautious)
+    solver = AutomatonAttackSolver(
+        type_unknown=not args.cautious,
+        **({"min_gap_s": args.min_gap_ms / 1000.0} if args.min_gap_ms is not None else {}),
+        **({"retry_s": args.retry_ms / 1000.0} if args.retry_ms is not None else {}),
+    )
     view = DebugView("automaton-attack", max_fps=20, enabled=args.debug_view)
 
     seen: Counter[str] = Counter()

@@ -234,13 +234,16 @@ class InputSender:
         return True
 
     def type_text(self, text: str, layout: KeyboardLayout, *,
-                  gap_ms: float | None = None) -> int:
+                  gap_ms: float | None = None, emit_chars: bool = True) -> int:
         """Напечатать строку. Возвращает число отправленных символов.
 
         Раскладка передаётся явно и не имеет умолчания: подставить свою —
         значит напечатать в игру не то, ничего при этом не заметив
         (см. `solver/control/layout.py`). Брать её надо у окна игры и перед
         каждым словом.
+
+        `emit_chars=False` глушит событие на каждый знак: переборному режиму
+        оно ни к чему, а лог оно заливает двадцатью шестью записями на проход.
 
         Набор прерывается посередине, если сработала аварийная остановка:
         слово длиной в десяток знаков занимает сотни миллисекунд, и ждать
@@ -264,6 +267,7 @@ class InputSender:
                         "shift": stroke.shift, "index": index},
                 down=down,
                 up=up,
+                emit=emit_chars,
             )
             if sent_at is None:
                 log.warning("набор %r прерван на знаке %d из %d", text, index, len(strokes))
@@ -287,7 +291,8 @@ class InputSender:
 
     # --- внутреннее ------------------------------------------------------
 
-    def _press(self, *, kind: str, detail: dict, down: list[INPUT], up: list[INPUT]) -> float | None:
+    def _press(self, *, kind: str, detail: dict, down: list[INPUT], up: list[INPUT],
+               emit: bool = True) -> float | None:
         reason = self.blocked_reason() if self.blocked_reason is not None else None
         if reason is not None:
             self.blocked += 1
@@ -299,7 +304,8 @@ class InputSender:
         # интересует, а планировщик целится именно в down.
         pressed_at = time.perf_counter()
         if self.dry_run:
-            self._emit(f"{kind}_dry", pressed_at, **detail)
+            if emit:
+                self._emit(f"{kind}_dry", pressed_at, **detail)
             return pressed_at
 
         self._send(down)
@@ -309,7 +315,8 @@ class InputSender:
         self._send(up)
 
         self.sent += 1
-        self._emit(kind, pressed_at, **detail)
+        if emit:
+            self._emit(kind, pressed_at, **detail)
         return pressed_at
 
     def _send(self, events: list[INPUT]) -> None:
