@@ -289,6 +289,34 @@ class InputSender:
             up=[_key_input(code, extended=extended, up=True)],
         )
 
+    def key_down(self, name: str) -> bool:
+        """Зажать клавишу и не отпускать.
+
+        Нужно для тележки «Сапожного сноса»: она едет, пока клавиша нажата.
+        Парный key_up обязателен — зажатая клавиша, оставленная после
+        аварийной остановки, продолжит уводить тележку в стену.
+        """
+        return self._hold_key(name, down=True)
+
+    def key_up(self, name: str) -> bool:
+        return self._hold_key(name, down=False)
+
+    def _hold_key(self, name: str, *, down: bool) -> bool:
+        code, extended = scancode(name)
+        kind = "key_hold" if down else "key_release"
+        reason = self.blocked_reason() if self.blocked_reason is not None else None
+        # Отпускание проходит всегда: иначе аварийная остановка оставила бы
+        # клавишу зажатой — ровно того, чего она должна не допускать.
+        if reason is not None and down:
+            self.blocked += 1
+            self._emit(f"{kind}_blocked", time.perf_counter(), key=name, reason=reason)
+            return False
+        if self.dry_run:
+            self._emit(f"{kind}_dry", time.perf_counter(), key=name)
+            return True
+        self._send([_key_input(code, extended=extended, up=not down)])
+        self._emit(kind, time.perf_counter(), key=name)
+        return True
 
     def type_burst(self, text: str, layout: KeyboardLayout) -> int:
         """Отправить всю строку **одним** вызовом SendInput.
