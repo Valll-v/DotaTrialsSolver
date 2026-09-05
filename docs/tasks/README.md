@@ -39,11 +39,11 @@
 | [T-24](T-24-text-reading.md) | Чтение текста на экране | M6 | **готово** | FR-VIS-1…6 |
 | [T-25](T-25-automaton-attack-capture.md) | «Атака автоматонов»: запись и разбор | M6 | **готово** | — |
 | [T-26](T-26-automaton-attack-solver.md) | «Атака автоматонов»: чтение слов и печать | M6 | **готово** | FR-VIS-1…6 · FR-SLV-1,6 |
-| [T-21](T-21-mouse-motion.md) | Перемещение курсора | M7 | не начато | FR-INP-1,2,5,7 |
-| [T-22](T-22-continuous-control.md) | Непрерывное управление | M7 | не начато | FR-SLV-1,3,6 · FR-SCH-5,6 |
-| [T-27](T-27-boot-breaker-capture.md) | «Сапожный снос»: запись и разбор | M7 | не начато | — |
-| [T-28](T-28-boot-breaker-detector.md) | «Сапожный снос»: детектор | M7 | не начато | FR-VIS-1…6 |
-| [T-29](T-29-boot-breaker-solver.md) | «Сапожный снос»: солвер | M7 | не начато | FR-SLV-2…6 |
+| [T-21](T-21-mouse-motion.md) | Перемещение курсора | M7 | не требуется | FR-INP-1,2,5,7 |
+| [T-22](T-22-continuous-control.md) | Непрерывное управление | M7 | не требуется | FR-SLV-1,3,6 · FR-SCH-5,6 |
+| [T-27](T-27-boot-breaker-capture.md) | «Сапожный снос»: запись и разбор | M7 | **готово** | — |
+| [T-28](T-28-boot-breaker-detector.md) | «Сапожный снос»: детектор | M7 | **готово** | FR-VIS-1…6 |
+| [T-29](T-29-boot-breaker-solver.md) | «Сапожный снос»: солвер | M7 | **готово** | FR-SLV-2…6 |
 | [T-30](T-30-robo-assembly-capture.md) | «Робосборка»: запись и разбор | M8 | не начато | — |
 | [T-31](T-31-robo-assembly-solver.md) | «Робосборка»: детектор и солвер | M8 | не начато | FR-VIS-1…6 · FR-SLV-2…6 |
 | [T-32](T-32-blimp-jump-recon.md) | «Дири-джампер»: разведка | M9 | не начато | — |
